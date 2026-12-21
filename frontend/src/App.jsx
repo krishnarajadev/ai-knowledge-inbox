@@ -22,7 +22,9 @@ async function apiRequest(url, options = {}) {
     throw new Error(
       typeof data.detail === "string"
         ? data.detail
-        : "API request failed."
+        : Array.isArray(data.detail)
+          ? data.detail.map((item) => item.msg).join("; ")
+          : `API request failed (HTTP ${response.status}).`
     );
   }
 
@@ -39,6 +41,21 @@ export default function App() {
   const [page, setPage] = useState("chat");
 
   const [documents, setDocuments] = useState([]);
+  const [knowledgeItems, setKnowledgeItems] = useState([]);
+  const [ingestMode, setIngestMode] = useState("url");
+  const [note, setNote] = useState("");
+  const [websiteUrl, setWebsiteUrl] = useState("");
+  const [savingKnowledge, setSavingKnowledge] = useState(false);
+
+  // Show notes and URLs separately from uploaded documents.
+  const noteAndUrlItems = knowledgeItems.filter(
+    (item) => item.source_type === "note" || item.source_type === "url"
+  );
+  const noteAndUrlIds = new Set(noteAndUrlItems.map((item) => String(item.id)));
+  const uploadedDocuments = documents.filter(
+    (doc) => !noteAndUrlIds.has(String(doc.id))
+  );
+  const itemCount = uploadedDocuments.length + noteAndUrlItems.length;
 
   const [file, setFile] = useState(null);
 
@@ -73,12 +90,24 @@ export default function App() {
     setError("");
 
     try {
+      const [docResult, itemResult] = await Promise.allSettled([
+        apiRequest("/api/documents"),
+        apiRequest("/api/items"),
+      ]);
 
-      const data = await apiRequest(
-        "/api/documents"
-      );
+      if (docResult.status === "fulfilled") {
+        setDocuments(Array.isArray(docResult.value) ? docResult.value : []);
+      }
 
-      setDocuments(data);
+      if (itemResult.status === "fulfilled") {
+        setKnowledgeItems(Array.isArray(itemResult.value) ? itemResult.value : []);
+      }
+
+      const failures = [docResult, itemResult]
+        .filter((result) => result.status === "rejected")
+        .map((result) => result.reason?.message || "Unable to load knowledge.");
+
+      if (failures.length) setError(failures.join(" | "));
 
     } catch (err) {
 
@@ -174,6 +203,71 @@ export default function App() {
     }
   }
 
+
+  // =====================================
+  // SAVE TEXT NOTE OR WEBSITE URL
+  // =====================================
+
+  async function saveKnowledge(e) {
+    e.preventDefault();
+
+    if (savingKnowledge || uploading || deleting !== null) return;
+
+    const sourceType = ingestMode === "url" ? "url" : "note";
+    const content = (sourceType === "url" ? websiteUrl : note).trim();
+
+    if (!content) return;
+
+    setStatus("");
+    setError("");
+
+    if (sourceType === "url") {
+      try {
+        const parsed = new URL(content);
+        if (!["http:", "https:"].includes(parsed.protocol)) {
+          throw new Error("Unsupported protocol");
+        }
+      } catch {
+        setError("Enter a valid http:// or https:// website URL.");
+        return;
+      }
+    }
+
+    setSavingKnowledge(true);
+
+    try {
+      await apiRequest("/api/ingest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source_type: sourceType,
+          content: content,
+        }),
+      });
+
+      if (sourceType === "url") {
+        setWebsiteUrl("");
+        setStatus("Website content saved successfully.");
+      } else {
+        setNote("");
+        setStatus("Text note saved successfully.");
+      }
+
+      await loadDocuments();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSavingKnowledge(false);
+    }
+  }
+
+  function selectIngestMode(mode) {
+    if (uploading || savingKnowledge) return;
+    setIngestMode(mode);
+    setFile(null);
+    setError("");
+    setStatus("");
+  }
 
   // =====================================
   // DELETE DOCUMENT
@@ -379,7 +473,7 @@ export default function App() {
 
           {docsLoading
             ? "Loading library..."
-            : `${documents.length} Knowledge Items`}
+            : `${itemCount} Knowledge Items`}
 
         </div>
 
@@ -418,9 +512,33 @@ export default function App() {
             <h1>Knowledge Library</h1>
 
             <p className="muted">
-              Upload and manage your documents.
+              Save websites, text notes and documents.
             </p>
 
+            <div
+              role="group"
+              aria-label="Choose knowledge source"
+              style={{ display: "flex", flexWrap: "wrap", gap: 10, marginBottom: 16 }}
+            >
+              {[
+                { value: "url", label: "Add URL" },
+                { value: "text", label: "Add Note" },
+                { value: "file", label: "Upload File" },
+              ].map(({ value, label }) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={ingestMode === value}
+                  className={ingestMode === value ? "primary-button" : "secondary-button"}
+                  disabled={uploading || savingKnowledge}
+                  onClick={() => selectIngestMode(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {ingestMode === "file" ? (
             <form
               className="upload-box"
               onSubmit={uploadDocument}
@@ -461,6 +579,71 @@ export default function App() {
               </button>
 
             </form>
+            ) : (
+              <form className="upload-box" onSubmit={saveKnowledge}>
+                <h2>{ingestMode === "url" ? "Add Website URL" : "Add Text Note"}</h2>
+                <p>
+                  {ingestMode === "url"
+                    ? "Fetch website content and add it to your knowledge library."
+                    : "Save a plain text note to your knowledge library."}
+                </p>
+
+                {ingestMode === "url" ? (
+                  <input
+                    aria-label="Website URL"
+                    type="url"
+                    placeholder="https://example.com"
+                    value={websiteUrl}
+                    required
+                    disabled={savingKnowledge}
+                    onChange={(e) => setWebsiteUrl(e.target.value)}
+                    style={{
+                      width: "100%",
+                      maxWidth: 680,
+                      padding: 12,
+                      border: "1px solid #d1d5db",
+                      borderRadius: 8,
+                      font: "inherit",
+                    }}
+                  />
+                ) : (
+                  <textarea
+                    aria-label="Text note"
+                    placeholder="Type or paste your notes here..."
+                    value={note}
+                    required
+                    rows={6}
+                    disabled={savingKnowledge}
+                    onChange={(e) => setNote(e.target.value)}
+                    style={{
+                      width: "100%",
+                      maxWidth: 680,
+                      padding: 12,
+                      border: "1px solid #d1d5db",
+                      borderRadius: 8,
+                      font: "inherit",
+                      resize: "vertical",
+                    }}
+                  />
+                )}
+
+                <button
+                  className="primary-button"
+                  type="submit"
+                  disabled={
+                    savingKnowledge ||
+                    deleting !== null ||
+                    !(ingestMode === "url" ? websiteUrl : note).trim()
+                  }
+                >
+                  {savingKnowledge
+                    ? "Processing knowledge..."
+                    : ingestMode === "url"
+                    ? "Save URL"
+                    : "Save Note"}
+                </button>
+              </form>
+            )}
 
             {status && (
 
@@ -480,7 +663,7 @@ export default function App() {
 
             <div className="section-title">
 
-              <h2>All Documents</h2>
+              <h2>Saved Knowledge Items</h2>
 
               <button
                 className="secondary-button"
@@ -492,17 +675,52 @@ export default function App() {
 
             </div>
 
+            {!docsLoading && (
+              <>
+                <h3>Notes &amp; Websites ({noteAndUrlItems.length})</h3>
+                {noteAndUrlItems.length === 0 ? (
+                  <p className="muted">No notes or websites saved yet.</p>
+                ) : (
+                  noteAndUrlItems.map((item) => (
+                    <div className="document-card" key={`knowledge-${item.id}`}>
+                      <div className="file-icon">
+                        {item.source_type === "url" ? "URL" : "NOTE"}
+                      </div>
+                      <div className="document-info" style={{ minWidth: 0, overflowWrap: "anywhere" }}>
+                        <strong>
+                          {item.source_type === "url"
+                            ? item.url || "Website"
+                            : "Text note"}
+                        </strong>
+                        <p style={{ whiteSpace: "pre-wrap", margin: "6px 0" }}>
+                          {String(item.content || "").slice(0, 240)}
+                          {String(item.content || "").length > 240 ? "…" : ""}
+                        </p>
+                        <small>
+                          {item.created_at
+                            ? new Date(item.created_at).toLocaleString() + " · "
+                            : ""}
+                          Ready
+                        </small>
+                      </div>
+                    </div>
+                  ))
+                )}
+                <h3 style={{ marginTop: 20 }}>Uploaded Documents ({uploadedDocuments.length})</h3>
+              </>
+            )}
+
             {docsLoading ? (
 
-              <p>Loading documents...</p>
+              <p>Loading knowledge...</p>
 
-            ) : documents.length === 0 ? (
+            ) : uploadedDocuments.length === 0 ? (
 
               <p>No documents uploaded yet.</p>
 
             ) : (
 
-              documents.map((doc) => (
+              uploadedDocuments.map((doc) => (
 
                 <div
                   className="document-card"
@@ -541,6 +759,7 @@ export default function App() {
                     className="delete-button"
                     disabled={
                       uploading ||
+                      savingKnowledge ||
                       deleting !== null
                     }
                     onClick={() =>
@@ -585,7 +804,7 @@ export default function App() {
 
                   <p>
                     Get intelligent answers from
-                    your knowledge documents.
+                    your saved notes, websites and documents.
                   </p>
 
                   <button
@@ -594,7 +813,7 @@ export default function App() {
                       setPage("documents")
                     }
                   >
-                    Upload Documents
+                    Add Knowledge
                   </button>
 
                   <div className="suggestions">
@@ -772,7 +991,7 @@ export default function App() {
 
                 <input
                   value={question}
-                  placeholder="Ask anything about your documents..."
+                  placeholder="Ask anything about your saved knowledge..."
                   onChange={(e) =>
                     setQuestion(e.target.value)
                   }

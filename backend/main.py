@@ -70,6 +70,12 @@ def home():
 # =====================================
 
 @app.post(
+    "/api/ingest",
+    response_model=schemas.KnowledgeResponse,
+    status_code=201,
+    include_in_schema=False
+)
+@app.post(
     "/ingest",
     response_model=schemas.KnowledgeResponse,
     status_code=201
@@ -199,6 +205,11 @@ def ingest(
 # GET ALL KNOWLEDGE ITEMS
 # =====================================
 
+@app.get(
+    "/api/items",
+    response_model=list[schemas.KnowledgeResponse],
+    include_in_schema=False
+)
 @app.get(
     "/items",
     response_model=list[schemas.KnowledgeResponse]
