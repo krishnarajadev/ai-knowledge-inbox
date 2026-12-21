@@ -1,0 +1,34 @@
+# Python Environment
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# Secret Keys
+.env
+.env.*
+!.env.example
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Uploaded Documents
+uploads/
+media/
+
+# React
+node_modules/
+dist/
+
+# Logs
+*.log
+
+# IDE
+.vscode/
+.idea/
+
+# System Files
+Thumbs.db
+.DS_Store
